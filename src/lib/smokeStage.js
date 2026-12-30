@@ -9,6 +9,8 @@ export function makeStage(self, cv) {
   const noStage = { paint: () => {}, stop: () => {}, resize: () => {} };
   const gl = cv.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
   if (!gl) { self.setState({ noGL: true }); return noStage; }
+  // a phone short of memory can take the picture away: the plain pictures stand in for it
+  cv.addEventListener('webglcontextlost', () => { self.hold = false; self.setState({ noGL: true }); });
 
   const VS = `#version 300 es
 void main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
@@ -250,7 +252,7 @@ o = vec4(col*a, a);
     gl.uniform3f(uC, R, side, r.lod);
   };
 
-  let last = performance.now(), prev = self.pos, raf = 0, energy = 0, skip = 0;
+  let last = performance.now(), prev = self.pos, raf = 0, energy = 0, skip = 0, drawn = 0;
 
   const sync = (pos, ft) => {
     const br = Math.round(self.breath * 50) / 50;
@@ -262,6 +264,7 @@ o = vec4(col*a, a);
     last = now;
     // the sheet covers the whole picture, so don't spend the battery drawing it
     if (self.trDone && self.tr >= 1 && self.trT === 1 && !self.foldDir && !force) return;
+    if (self.state.wide && !self.foldDir && !force) return;
     if (!self.drag && !still) {
       const gap = self.target - self.pos;
       self.pos = Math.abs(gap) < 0.0015 ? self.target : self.pos + gap * (1 - Math.exp(-dt * 5));
@@ -272,7 +275,8 @@ o = vec4(col*a, a);
     }
     if (self.tr !== self.trT && !(self.drag && self.drag.vert)) {
       const st = dt / (self.props.travelSeconds ?? 1.4);
-      self.tr = self.trT > self.tr ? Math.min(self.trT, self.tr + st) : Math.max(self.trT, self.tr - st);
+      // a page that is still loading keeps the clouds closed over it
+      self.tr = self.trT > self.tr ? Math.min(self.trT, self.hold ? 0.6 : 1, self.tr + st) : Math.max(self.trT, self.tr - st);
     }
     // going back, the detail gives way to the list while the cloud hides the swap
     if (self.trT === 0 && self.state.detail && self.tr > 0 && self.tr < 0.55) self.setState({ detail: null });
@@ -297,6 +301,10 @@ o = vec4(col*a, a);
       sync(pos, ft);
       return;
     }
+
+    // while a page loads behind the clouds the phone's strength goes to the page: slow drift, then none for the last stretch
+    if (self.hold && self.tr === 0.6 && !force && (self.state.load > 0.85 || now - drawn < 80)) { sync(pos, ft); return; }
+    drawn = now;
 
     let cx = g.cx, floor = g.floor, burst = 0, veil = 0, clear = 0;
     if (self.state.key === 'closed' && (self.tr > 0 || self.breath > 0)) {
@@ -358,7 +366,7 @@ o = vec4(col*a, a);
     sync(pos, ft);
   };
 
-  const loop = (t) => { paint(t); raf = requestAnimationFrame(loop); };
+  const loop = (t) => { raf = requestAnimationFrame(loop); paint(t); };
   if (!still) raf = requestAnimationFrame(loop);
   else setTimeout(() => paint(performance.now()), 400);
 

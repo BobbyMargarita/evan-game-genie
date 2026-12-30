@@ -52,8 +52,8 @@ export default class Home extends Component {
     const pick = chooseLayout(this.vw, this.vh);
     this.phone = pick.phone;
     this.curKey = pick.key;
-    this.state = { pos: 0, ft: 1, key: pick.key, tr: 0, br: 0, sheet: false, detail: null, sb: 0, bookStep: 0, noGL: false };
-    this.items = SHELVES;
+    this.state = { pos: 0, ft: 1, key: pick.key, tr: 0, br: 0, sheet: false, detail: null, sb: 0, bookStep: 0, noGL: false, live: null, wide: false, load: 0, oops: false };
+    this.items = [...SHELVES, ...(props.extra || [])];
     this.pos = 0;
     this.target = 0;
     this.drag = null;
@@ -75,12 +75,28 @@ export default class Home extends Component {
     };
     // the shelf stays in place just off screen so it can appear at once; inert keeps it out of reach while it's down
     this.setPanel = (el) => { this.panelEl = el; this.syncPanel(); };
+    // an extra's page starts loading while his finger is still moving, so its story begins here and not when he lets go
+    this.setFrame = (el) => {
+      this.frame = el;
+      this.greeted = this.pageReady = false;
+      if (el) this.setState({ load: 0 });
+    };
     this.onResize = () => this.measure();
   }
 
   geom(key) {
     const id = key + '|' + this.phone + '|' + this.vw + '|' + this.vh + '|' + this.safe.top + '|' + this.safe.bottom;
-    if (!this.geomCache[id]) this.geomCache[id] = geomFor(key, this.phone, this.vw, this.vh, this.safe);
+    if (!this.geomCache[id]) {
+      const g = geomFor(key, this.phone, this.vw, this.vh, this.safe);
+      // the layouts place the usual shelves by hand; an extra picture gets as big as its side of the screen allows
+      this.items.slice(SHELVES.length).forEach((it) => {
+        const room = g.base - (g.showCard ? 12 + g.cardH : 10); // below the title card, where there is one
+        const height = Math.round(Math.min(g.heights[0], (g.lw * 0.94) / it.ar, room / (1 + (it.lift || 0))));
+        g.heights.push(height);
+        g.lift.push(Math.round(height * (it.lift || 0)));
+      });
+      this.geomCache[id] = g;
+    }
     return this.geomCache[id];
   }
 
@@ -88,6 +104,7 @@ export default class Home extends Component {
     this.safe = readSafeArea();
     window.addEventListener('resize', this.onResize);
     window.addEventListener('orientationchange', this.onResize);
+    window.addEventListener('message', this.onMessage);
     this.measure(true);
     this.items.forEach((it) => {
       if (it.seq) it.seqImages = it.seq.map((u) => { const m = new Image(); m.src = u; return m; });
@@ -103,14 +120,18 @@ export default class Home extends Component {
   componentWillUnmount() {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('orientationchange', this.onResize);
+    window.removeEventListener('message', this.onMessage);
+    [this.holdTimer, this.liveTimer, this.oopsTimer].forEach(clearTimeout);
     (this.bookTimers || []).forEach(clearTimeout);
     if (this.stage) this.stage.stop();
     this.stage = null;
   }
 
-  componentDidUpdate() {
+  componentDidUpdate(_, was) {
     this.syncPanel();
     this.syncBook();
+    this.syncLive();
+    if (was.key !== this.state.key || was.wide !== this.state.wide) this.tellFrame();
     // swiping to another shelf closes an open detail
     if (this.state.detail && this.state.detail.shelf !== this.curShelf) this.setState({ detail: null });
     // a different shelf or filter starts back at the top
@@ -165,6 +186,75 @@ export default class Home extends Component {
     this.bookTimers = [500, 1150, 1800].map((ms, i) => setTimeout(() => this.setState({ bookStep: i + 1 }), ms));
   }
 
+  itemAt(p) {
+    const N = this.items.length;
+    return this.items[((Math.round(p) % N) + N) % N];
+  }
+
+  // An extra's page runs in a frame. It says hello, how far it has loaded, ready, close and wide...
+  onMessage = (e) => {
+    if (!this.frame || e.source !== this.frame.contentWindow || e.origin !== window.location.origin || !e.data) return;
+    const { extra, value } = e.data;
+    if (extra === 'hello') { this.greeted = true; this.tellFrame(); }
+    if (extra === 'progress') this.setState({ load: value });
+    if (this.hold && (extra === 'hello' || extra === 'progress')) this.waitFor();
+    if (extra === 'ready') { this.pageReady = true; if (this.hold) this.partClouds(); }
+    if (extra === 'wide') this.setState({ wide: true });
+    if (extra === 'close') {
+      if (this.state.key === 'closed') this.setSheet(false);
+      else this.setState({ wide: false });
+    }
+  };
+
+  // ...and is told whether it has the whole screen or only the panel, and how much the notch and home bar take.
+  tellFrame() {
+    if (!this.frame) return;
+    const panel = this.state.key !== 'closed' && !this.state.wide;
+    this.frame.contentWindow.postMessage({ extra: 'frame', panel, top: panel ? 0 : this.safe.top, bottom: panel ? 0 : this.safe.bottom }, window.location.origin);
+  }
+
+  // The clouds stay closed until the page is ready. One that never answers sends him back to the wheel;
+  // one that answered and then went quiet is shown as it is, because it can say itself what is wrong.
+  holdClouds() {
+    this.hold = !this.pageReady;
+    clearTimeout(this.holdTimer);
+    if (this.hold) this.waitFor();
+  }
+
+  waitFor() {
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => {
+      if (this.greeted) { this.partClouds(); return; }
+      if (this.state.key !== 'closed' || !this.state.sheet) return;
+      this.setSheet(false);
+      this.setState({ oops: true });
+      this.oopsTimer = setTimeout(() => this.setState({ oops: false }), 8000);
+    }, 15000);
+  }
+
+  // Should the smoke be unable to finish (the phone took its graphics away), the page still comes up.
+  partClouds() {
+    this.hold = false;
+    clearTimeout(this.holdTimer);
+    this.holdTimer = setTimeout(() => {
+      if (this.state.key !== 'closed' || !this.state.sheet || this.trT !== 1 || this.state.tr >= 1) return;
+      this.tr = 1;
+      this.setState({ tr: 1 });
+    }, 3000);
+  }
+
+  // On the open phone the page loads into the panel once the wheel has rested on its word.
+  syncLive() {
+    const { pos, key } = this.state;
+    const it = this.itemAt(pos);
+    const want = key !== 'closed' && it.page && Math.abs(pos - Math.round(pos)) < 0.02 ? it.t : null;
+    if (want === (this.wantLive || null)) return;
+    this.wantLive = want;
+    clearTimeout(this.liveTimer);
+    if (want) this.liveTimer = setTimeout(() => this.setState({ live: want }), 600);
+    else if (this.state.live) this.setState({ live: null });
+  }
+
   wrap(o) {
     const N = this.items.length;
     const m = ((o % N) + N) % N;
@@ -189,6 +279,7 @@ export default class Home extends Component {
     this.trT = on ? 1 : 0;
     this.trDone = false;
     if (on) this.opened = true;
+    if (on && this.itemAt(this.pos).page) { this.holdClouds(); this.setState({ oops: false }); }
     if (this.reduced() || this.state.noGL) {
       this.tr = this.trT;
       this.setState(on ? { sheet: true, tr: this.tr } : { sheet: false, detail: null, tr: this.tr });
@@ -209,12 +300,15 @@ export default class Home extends Component {
     const open = key !== 'closed';
     this.foldT = this.reduced() ? 1 : 0;
     this.foldDir = open ? 'open' : 'close';
-    // folding shut while reading a detail keeps it on screen
-    const keep = !open && !!this.state.detail;
+    // folding shut while reading a detail keeps it on screen, and an extra's page stays open either way
+    const page = this.itemAt(this.pos).page;
+    const wide = open && !!page && this.state.sheet;
+    const keep = !open && (!!this.state.detail || this.state.wide);
+    this.hold = false;
     this.tr = keep ? 1 : 0;
     this.trT = this.tr;
     this.trDone = false;
-    this.setState({ key, ft: this.foldT, sheet: keep, tr: this.tr });
+    this.setState({ key, ft: this.foldT, sheet: keep, tr: this.tr, wide, live: wide ? this.itemAt(this.pos).t : null });
   }
 
   // Only the rows near the scroll position get built, so 300 titles stay cheap.
@@ -421,7 +515,13 @@ export default class Home extends Component {
     const lift = 1 - (1 - flight) * (1 - flight);
     const titleScale = 30 / g.fs;
     const titleX = tr > 0 ? 56 + (this.wordWidth(it.t, g.fs) * titleScale) / 2 - g.cx : 0;
-    const travTf = 'translate(' + (titleX * lift * lift).toFixed(1) + 'px, ' + ((g.pt + 42 - (g.lt + 32)) * lift).toFixed(1) + 'px) scale(' + (1 - (1 - titleScale) * lift).toFixed(4) + ')';
+    // an extra has no shelf title to fly to: its word waits in the middle of the clouds while the page loads
+    const travTf = it.page
+      ? 'translateY(' + ((g.h * 0.44 - (g.lt + 32)) * lift).toFixed(1) + 'px)'
+      : 'translate(' + (titleX * lift * lift).toFixed(1) + 'px, ' + ((g.pt + 42 - (g.lt + 32)) * lift).toFixed(1) + 'px) scale(' + (1 - (1 - titleScale) * lift).toFixed(4) + ')';
+    const travOp = it.page ? 1 - smooth(0.64, 0.84, tr) : 1;
+    const full = !isOpen || this.state.wide;
+    const framed = it.page && (isOpen ? this.state.wide || this.state.live === it.t : this.state.sheet || tr > 0);
 
     const panelOp = isOpen ? smooth(0.55, 1, ft) * (0.25 + 0.75 * settle) : 1;
     const panelTf = isOpen ? 'translateX(' + ((1 - smooth(0.55, 1, ft)) * 28).toFixed(1) + 'px)' : (tr >= 0.6 ? 'translateY(0)' : 'translateY(105%)');
@@ -434,6 +534,7 @@ export default class Home extends Component {
       const from = Math.round(this.target);
       // tapping the word already in the middle opens its shelf
       if (!isOpen && this.wrap(i - from) === 0) { this.setSheet(true); return; }
+      if (it.page && this.wrap(i - from) === 0) { this.setState({ wide: true }); return; }
       this.go(from + this.wrap(i - from));
     };
     const openFromHint = () => {
@@ -454,7 +555,7 @@ export default class Home extends Component {
         onPointerDown={this.onDown} onPointerMove={this.onMove} onPointerUp={this.onUp} onPointerCancel={this.onUp} onKeyDown={this.onKey}
         style={{ position: 'absolute', inset: 0, overflow: 'hidden', background: '#f5ead8', color: '#201e1d', touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', cursor: 'grab', outline: 'none' }}
       >
-        <canvas ref={this.setCanvas} role="img" aria-label={it.alt} style={{ position: 'absolute', zIndex: !isOpen && tr >= 0.5 && tr < 1 ? 2 : 0, inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }} />
+        <canvas ref={this.setCanvas} role="img" aria-label={it.alt} style={{ position: 'absolute', zIndex: !isOpen && tr >= 0.5 && tr < 1 ? 2 : 0, inset: 0, width: '100%', height: '100%', display: this.state.noGL ? 'none' : 'block', pointerEvents: 'none' }} />
 
         {this.state.noGL && this.items.map((p2, i) => {
           const hgt = g.heights[i];
@@ -474,7 +575,7 @@ export default class Home extends Component {
             position: 'absolute', zIndex: 1, left: g.pl, right: g.pr, top: g.pt, bottom: g.pb,
             padding: isOpen ? '20px 18px' : '20px 16px 0', background: '#ebddc5',
             borderRadius: isOpen ? 28 : '28px 28px 0 0', boxShadow: isOpen ? 'none' : '0 -6px 24px rgba(46,43,37,.16)',
-            display: 'flex', flexDirection: 'column', gap: 14, overflow: 'hidden', cursor: isOpen ? 'inherit' : 'auto',
+            display: it.page ? 'none' : 'flex', flexDirection: 'column', gap: 14, overflow: 'hidden', cursor: isOpen ? 'inherit' : 'auto',
             opacity: panelOp, transform: panelTf, willChange: 'transform',
           }}
         >
@@ -588,6 +689,18 @@ export default class Home extends Component {
           )}
         </div>
 
+        {it.page && (
+          <div
+            style={{
+              position: 'absolute', zIndex: isOpen && full ? 4 : 1, overflow: 'hidden', background: '#ebddc5',
+              ...(full ? { inset: 0 } : { left: g.pl, right: g.pr, top: g.pt, bottom: g.pb, borderRadius: 28, opacity: panelOp, transform: panelTf }),
+              visibility: isOpen || tr >= 0.5 ? 'visible' : 'hidden',
+            }}
+          >
+            {framed && <iframe ref={this.setFrame} src={it.page} title={it.t} style={{ display: 'block', width: '100%', height: '100%', border: 0 }} />}
+          </div>
+        )}
+
         <div style={{ position: 'absolute', left: 0, width: g.lw, top: g.lt, height: 64, opacity: labelOp, visibility: tr >= 0.6 ? 'hidden' : 'visible', transform: `translateY(${wordLift.toFixed(1)}px)` }}>
           {this.items.map((item, i) => {
             const o = this.wrap(i - pos);
@@ -597,13 +710,15 @@ export default class Home extends Component {
             const rest = a <= 1 ? 1 + (side - 1) * ease : Math.max(0, side * (1 - (a - 1) / 0.6));
             // while travelling, the middle word is the one flying up; the others fade out
             const op = tr > 0 ? (i === nearest ? 0 : rest * (1 - smooth(0, 0.25, tr))) : rest;
+            // a long word needs its neighbours to stand a little further off
+            const push = it.page && i !== nearest ? (Math.sign(o) * 16 * settle).toFixed(1) : 0;
             return (
               <button
                 key={item.t} onClick={pickLabel(i)} aria-pressed={i === nearest}
                 style={{
-                  position: 'absolute', left: '50%', top: 0, width: 160, height: 64, marginLeft: -80, padding: 0, background: 'transparent', border: 0, color: '#2e2b25', cursor: 'pointer',
+                  position: 'absolute', left: '50%', top: 0, width: item.page ? 200 : 160, height: 64, marginLeft: item.page ? -100 : -80, padding: 0, background: 'transparent', border: 0, color: '#2e2b25', cursor: 'pointer',
                   font: `400 ${g.fs}px/1 ${CAP}`, whiteSpace: 'nowrap', backfaceVisibility: 'hidden',
-                  transform: `perspective(700px) translateZ(-${g.labelR}px) rotateY(${(o * 50).toFixed(2)}deg) translateZ(${g.labelR}px)`,
+                  transform: `translateX(${push}px) perspective(700px) translateZ(-${g.labelR}px) rotateY(${(o * 50).toFixed(2)}deg) translateZ(${g.labelR}px)`,
                   opacity: op, pointerEvents: op < 0.02 ? 'none' : 'auto',
                 }}
               >{item.t}</button>
@@ -618,7 +733,15 @@ export default class Home extends Component {
         </div>
 
         {!isOpen && tr > 0 && tr < 1 && (
-          <div aria-hidden="true" style={{ position: 'absolute', zIndex: 3, left: 0, width: g.lw, top: g.lt, height: 64, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', color: '#2e2b25', whiteSpace: 'nowrap', font: `400 ${g.fs}px/1 ${CAP}`, transform: travTf }}>{it.t}</div>
+          <div aria-hidden="true" style={{ position: 'absolute', zIndex: 3, left: 0, width: g.lw, top: g.lt, height: 64, display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', color: '#2e2b25', whiteSpace: 'nowrap', font: `400 ${g.fs}px/1 ${CAP}`, transform: travTf, opacity: travOp }}>{it.t}</div>
+        )}
+        {!isOpen && it.page && tr > 0.5 && tr < 1 && (
+          <div role="progressbar" aria-label={'Loading ' + it.t} aria-valuenow={Math.round(this.state.load * 100)} style={{ position: 'absolute', zIndex: 3, left: '50%', top: g.h * 0.44 + 34, width: 132, height: 4, marginLeft: -66, borderRadius: 2, background: 'rgba(46,43,37,.18)', opacity: smooth(0.5, 0.6, tr) * travOp, pointerEvents: 'none' }}>
+            <div style={{ width: this.state.load * 100 + '%', height: '100%', borderRadius: 2, background: '#2e2b25', transition: 'width .25s' }} />
+          </div>
+        )}
+        {this.state.oops && (
+          <div role="alert" style={{ position: 'absolute', zIndex: 3, left: 24, right: 24, bottom: 20 + (this.safe.bottom || 0), textAlign: 'center', fontSize: 14, fontWeight: 600, color: '#8c491a', pointerEvents: 'none' }}>That didn't load. Check your connection, then close and reopen the app.</div>
         )}
       </div>
     );
