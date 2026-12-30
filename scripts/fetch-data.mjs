@@ -43,7 +43,7 @@ const SEARCH_ALIASES = {
   'gta v': 'Grand Theft Auto V',
   'bishock infinite': 'BioShock Infinite',
   'final fantasy 7 remake & rebirth': 'FINAL FANTASY VII REMAKE',
-  'bioshock 1 & 2': 'BioShock Remastered',
+  'bioshock 1 & 2': 'BioShock: Legacy Edition',
   'wolfenstein 2 the new colossus': 'Wolfenstein II: The New Colossus',
   'silk song': 'Hollow Knight: Silksong',
   'paper please': 'Papers, Please',
