@@ -9,12 +9,16 @@ import { early } from './early';
 
 const FOLDER = import.meta.env.BASE_URL + 'extra/';
 
+let text = '';
+export const shelfText = () => text; // as it was when the app started (fresh.js)
+
 export async function loadExtra() {
   try {
     const res = await early(FOLDER + 'shelf.json', { cache: 'no-cache' });
     // a missing file can come back as the app's own page
     if (!res.ok || !/json/.test(res.headers.get('content-type') || '')) return [];
-    const list = await res.json();
+    text = await res.text();
+    const list = JSON.parse(text);
     const full = (page, url) => new URL(FOLDER + page + url, window.location.href).href;
     return list.map((x) => ({
       ...x,

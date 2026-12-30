@@ -1,12 +1,16 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-// Behind Cloudflare's sign-in the app needs no password of its own: there this is Open.jsx.
-// Everywhere else it is Gate.jsx. vite.config.js picks.
-import Start from '#start'
+import App from './App.jsx'
+import { loadExtra } from './lib/extra'
+import { keepFresh } from './lib/fresh'
+
+// Words from extra/ join the wheel when they arrive. The wheel does not wait for them.
+const extra = loadExtra()
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <Start />
+    <App extra={extra} />
   </StrictMode>,
 )
+keepFresh()

@@ -227,12 +227,20 @@ export default class Home extends Component {
     if (extra === 'progress') this.setState({ load: value });
     if (this.hold && (extra === 'hello' || extra === 'progress')) this.waitFor();
     if (extra === 'ready') { this.pageReady = true; if (this.hold) this.partClouds(); }
-    if (extra === 'wide') this.setState({ wide: true });
+    // On the open phone the page starts in the panel and takes both screens as soon as it has something to show.
+    // Closed again, it stays in the panel until he comes back to its word or asks for it.
+    if (extra === 'drawn' && this.wantLive && !this.drag) this.widen();
+    if (extra === 'wide') this.widen();
     if (extra === 'close') {
       if (this.state.key === 'closed') this.setSheet(false);
       else this.setState({ wide: false });
     }
   };
+
+  widen() {
+    this.grow = true;
+    this.setState({ wide: true });
+  }
 
   // ...and is told whether it has the whole screen or only the panel, and how much the notch and home bar take.
   tellFrame() {
@@ -335,6 +343,7 @@ export default class Home extends Component {
     const wide = open && !!page && this.state.sheet;
     const keep = !open && (!!this.state.detail || this.state.wide);
     this.hold = false;
+    this.grow = false; // the fold is its own movement
     this.tr = keep ? 1 : 0;
     this.trT = this.tr;
     this.trDone = false;
@@ -566,7 +575,7 @@ export default class Home extends Component {
       const from = Math.round(this.target);
       // tapping the word already in the middle opens its shelf
       if (!isOpen && this.wrap(i - from) === 0) { this.setSheet(true); return; }
-      if (it.page && this.wrap(i - from) === 0) { this.setState({ wide: true }); return; }
+      if (it.page && this.wrap(i - from) === 0) { this.widen(); return; }
       this.go(from + this.wrap(i - from));
     };
     const openFromHint = () => {
@@ -727,6 +736,8 @@ export default class Home extends Component {
               position: 'absolute', zIndex: isOpen && full ? 4 : 1, overflow: 'hidden', background: '#ebddc5',
               ...(full ? { inset: 0 } : { left: g.pl, right: g.pr, top: g.pt, bottom: g.pb, borderRadius: 28, opacity: panelOp, transform: panelTf }),
               visibility: isOpen || tr >= 0.5 ? 'visible' : 'hidden',
+              // it opens out from where the panel was
+              ...(isOpen && full && this.grow ? { '--from': [g.pt, g.pr, g.pb, g.pl].map((n) => n + 'px').join(' '), animation: 'grow .5s cubic-bezier(.3, 0, .1, 1)' } : null),
             }}
           >
             {framed && <iframe ref={this.setFrame} src={it.page} title={it.t} style={{ display: 'block', width: '100%', height: '100%', border: 0 }} />}
