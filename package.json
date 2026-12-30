@@ -8,6 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
+    "set-password": "node scripts/set-password.mjs",
     "refresh-data": "node scripts/fetch-data.mjs && node scripts/fetch-wiki.mjs && node scripts/fetch-xbox.mjs && node scripts/fetch-media.mjs",
     "refresh-media": "node scripts/fetch-media.mjs",
     "refresh-wiki": "node scripts/fetch-wiki.mjs",

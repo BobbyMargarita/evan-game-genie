@@ -14,6 +14,8 @@ Everything committed here is visible on GitHub. Hard rules:
 ## How it works
 
 - `src/data/sheet-snapshot.csv` + `games-meta.json` — baked by the refresh script.
+- **The lock:** `src/components/Gate.jsx` asks for the password before anything else loads; `src/lib/vault.js` does the checking. `src/data/vault.json` is a random key scrambled with the password, so it is safe to commit. The bare key is in the untracked `vault-key.local.json`; never commit it or the password. Change the password with `npm run set-password`: it makes a new key, so every phone asks again and any encrypted files must be redone.
+- **What the lock does not do:** the games code and data stay readable in this public repo. Anything private must be encrypted with the vault key before it is published anywhere, and never goes in this repo. `Gate` passes the unlocked key to `App` as `vaultKey` for that.
 - `src/components/Home.jsx` is the app: word wheel, shelves and details. `src/lib/smokeStage.js` draws the WebGL smoke. `src/lib/layout.js` picks the layout from the physical screen's shape (Duo closed, Duo open flat or upright, regular iPhone); force one with `?layout=closed|phone|open|tall`. Character art is in `public/art/`. Posters and covers load from their source URLs, never committed.
 - `src/data/meta-overrides.json` — hand-edited details, mostly console exclusives (not on Steam): clean display `title`, description, genres, cover, Metacritic. Wins over Steam data.
 - `src/data/ign-overrides.json` — hand-maintained IGN scores.
