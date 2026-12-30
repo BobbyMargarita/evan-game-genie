@@ -75,6 +75,7 @@ const OMDB_CREDIT = { name: 'OMDb', url: 'https://www.omdbapi.com/', tail: ', CC
 export const SHELVES = [
   {
     t: 'Games', kind: 'game', alt: 'Two clay figures pulling paisley bandanas up over their faces', ar: 0.825, src: art('gta-04.webp'),
+    // the last frame is the first picture on screen; vite.config.js asks for it by name, so change both together
     frames: Array.from({ length: 5 }, (_, i) => art(`gta-${String(i).padStart(2, '0')}.webp`)),
     // swiping up into this shelf turns the smoke into a Vice City sunset, top to bottom
     palette: ['#3B146B', '#7B208F', '#C9349B', '#F36A78', '#F87572', '#FF9B55', '#FFB458'],

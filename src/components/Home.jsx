@@ -1,4 +1,5 @@
 import { Component, useState } from 'react';
+import { fetchAhead } from '../lib/ahead';
 import { makeStage } from '../lib/smokeStage';
 import { chooseLayout, geomFor, readSafeArea } from '../lib/layout';
 import { SHELVES, gameTiles, mediaTiles } from '../lib/shelves';
@@ -53,7 +54,7 @@ export default class Home extends Component {
     this.phone = pick.phone;
     this.curKey = pick.key;
     this.state = { pos: 0, ft: 1, key: pick.key, tr: 0, br: 0, sheet: false, detail: null, sb: 0, bookStep: 0, noGL: false, live: null, wide: false, load: 0, oops: false };
-    this.items = [...SHELVES, ...(props.extra || [])];
+    this.items = [...SHELVES];
     this.pos = 0;
     this.target = 0;
     this.drag = null;
@@ -106,6 +107,15 @@ export default class Home extends Component {
     window.addEventListener('orientationchange', this.onResize);
     window.addEventListener('message', this.onMessage);
     this.measure(true);
+    this.gone = false;
+    if (this.props.extra) this.props.extra.then((list) => { if (list.length) this.joinExtra(list); });
+  }
+
+  // What the first screen doesn't need: the book's drawings, and the movies and shows.
+  // The stage asks for it once its own pictures are in; a swipe or an opened shelf asks sooner.
+  loadRest() {
+    if (this.restAsked) return;
+    this.restAsked = true;
     this.items.forEach((it) => {
       if (it.seq) it.seqImages = it.seq.map((u) => { const m = new Image(); m.src = u; return m; });
     });
@@ -114,20 +124,38 @@ export default class Home extends Component {
       this.shelfData.movie = { tiles: mediaTiles(media.movies) };
       this.shelfData.show = { tiles: mediaTiles(media.shows) };
       this.forceUpdate();
+      // last of all, what an extra page will want first
+      if (this.props.extra) this.props.extra.then((list) => setTimeout(() => this.gone || fetchAhead(list), 1500));
     }).catch((err) => console.error(err));
+  }
+
+  // Extra words go on the end of the wheel. That changes which word a turn of the wheel means, so it waits for a still moment.
+  joinExtra(list) {
+    if (this.gone) return;
+    const still = !this.drag && !this.sheetDrag && this.pos === this.target && this.tr === 0 && this.trT === 0 && !this.foldDir;
+    if (!still) { this.joinTimer = setTimeout(() => this.joinExtra(list), 150); return; }
+    const at = this.items.indexOf(this.itemAt(this.pos));
+    this.items = [...this.items, ...list];
+    this.geomCache = {};
+    this.pos = this.target = at;
+    if (this.stage) this.stage.add();
+    this.setState({ pos: at });
   }
 
   componentWillUnmount() {
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('orientationchange', this.onResize);
     window.removeEventListener('message', this.onMessage);
-    [this.holdTimer, this.liveTimer, this.oopsTimer].forEach(clearTimeout);
+    this.gone = true;
+    [this.holdTimer, this.liveTimer, this.oopsTimer, this.joinTimer].forEach(clearTimeout);
     (this.bookTimers || []).forEach(clearTimeout);
     if (this.stage) this.stage.stop();
     this.stage = null;
   }
 
   componentDidUpdate(_, was) {
+    if (this.stage) this.stage.wake();
+    if (this.state.noGL) this.loadRest();
     this.syncPanel();
     this.syncBook();
     this.syncLive();
@@ -266,6 +294,7 @@ export default class Home extends Component {
   }
 
   go(next) {
+    if (next !== 0) this.loadRest();
     this.target = next;
     if (this.reduced()) {
       this.pos = next;
@@ -276,6 +305,7 @@ export default class Home extends Component {
 
   // Closed phone and iPhone: the cloud carries the word up and parts around the shelf.
   setSheet(on) {
+    if (this.stage) this.stage.wake();
     this.trT = on ? 1 : 0;
     this.trDone = false;
     if (on) this.opened = true;
@@ -415,6 +445,7 @@ export default class Home extends Component {
       this.tr = Math.max(0.25, Math.min(1, 1 - down / 360));
       this.trT = this.tr;
       this.trDone = false;
+      if (this.stage) this.stage.wake();
       return;
     }
     const dr = this.drag;
@@ -449,7 +480,7 @@ export default class Home extends Component {
       if (!sd.locked) return;
       this.justSwiped = performance.now();
       if (e.clientY - sd.y0 > 50) this.setSheet(false);
-      else { this.trT = 1; this.trDone = false; }
+      else { this.trT = 1; this.trDone = false; if (this.stage) this.stage.wake(); }
       return;
     }
     const dr = this.drag;
@@ -528,6 +559,7 @@ export default class Home extends Component {
     const labelOp = smooth(0.45, 1, ft);
     const wordLift = isOpen ? 0 : (this.state.br || 0) * -10;
     const hintOp = tr > 0 ? 0 : settle * (this.opened ? 0.45 : 1);
+    const drift = tr > 0 ? 'paused' : 'running'; // no point moving the chevrons where nobody sees them
 
     const pickLabel = (i) => () => {
       if (performance.now() - this.justSwiped < 300) return;
@@ -726,8 +758,8 @@ export default class Home extends Component {
           })}
           {!isOpen && (
             <button onClick={openFromHint} aria-label={'Open ' + it.t} style={{ position: 'absolute', left: '50%', top: 58, width: 88, height: 50, marginLeft: -44, padding: 0, border: 0, background: 'transparent', cursor: 'pointer', opacity: hintOp, pointerEvents: settle < 0.5 || tr > 0 ? 'none' : 'auto' }}>
-              <svg className="smoke-up" style={{ position: 'absolute', left: 28, top: 22 }} width="32" height="16" viewBox="0 0 32 16" fill="none" stroke="#7a6753" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12 L16 4 L27 12" /></svg>
-              <svg className="smoke-up-b" style={{ position: 'absolute', left: 28, top: 10 }} width="32" height="16" viewBox="0 0 32 16" fill="none" stroke="#7a6753" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12 L16 4 L27 12" /></svg>
+              <svg className="smoke-up" style={{ position: 'absolute', left: 28, top: 22, animationPlayState: drift }} width="32" height="16" viewBox="0 0 32 16" fill="none" stroke="#7a6753" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12 L16 4 L27 12" /></svg>
+              <svg className="smoke-up-b" style={{ position: 'absolute', left: 28, top: 10, animationPlayState: drift }} width="32" height="16" viewBox="0 0 32 16" fill="none" stroke="#7a6753" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12 L16 4 L27 12" /></svg>
             </button>
           )}
         </div>

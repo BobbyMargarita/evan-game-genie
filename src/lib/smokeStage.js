@@ -1,16 +1,24 @@
 // The start screen's picture: one WebGL smoke shader, a lit cloud bank that rolls like a drum,
 // with each character billowing out of smoke in their own shape. Swipes, the fold and the
 // cloud travel into a shelf only feed it numbers; `self` is the Home component that holds them.
+import { early } from './early';
+
 export function makeStage(self, cv) {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const still = self.reduced();
   const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   const lerp = (a, b, t) => a + (b - a) * t;
-  const noStage = { paint: () => {}, stop: () => {}, resize: () => {} };
+  const noStage = { paint: () => {}, stop: () => {}, resize: () => {}, wake: () => {}, add: () => {} };
   const gl = cv.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
   if (!gl) { self.setState({ noGL: true }); return noStage; }
   // a phone short of memory can take the picture away: the plain pictures stand in for it
   cv.addEventListener('webglcontextlost', () => { self.hold = false; self.setState({ noGL: true }); });
+
+  // asked for before the shader is built: building it can hold the phone up, and the download runs meanwhile
+  const picture = (url) => early(url).then((r) => r.blob()).then((b) => createImageBitmap(b, { premultiplyAlpha: 'premultiply' }));
+  const framesOf = (it) => it.frames || [it.src];
+  const firstPicture = picture(framesOf(self.items[0]).at(-1));
+  firstPicture.catch(() => {}); // dealt with where it is used
 
   const VS = `#version 300 es
 void main(){ vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
@@ -135,9 +143,14 @@ if (uBurst > 0.0 && uBurst < 1.0) {
   float A = clamp((ring*1.5 + fill)*smoothstep(0.16, 0.62, g)*1.5, 0.0, 0.97);
   col = mix(col, tint(clamp(0.8 + (g - g2)*2.2, 0.0, 1.0)), A);
 }
+// the veil and its parting are the same smoke, so it is worked out once for both
+vec2 q = vec2(0.0);
+float g = 0.0;
+if (uVeil > 0.0 || uClear > 0.0) {
+  q = flow(p*0.0026/uS, uT*0.05);
+  g = fbm(p*0.0039/uS + q*0.85, uT*0.05);
+}
 if (uVeil > 0.0) {
-  vec2 q = flow(p*0.0026/uS, uT*0.05);
-  float g = fbm(p*0.0039/uS + q*0.85, uT*0.05);
   float g2 = fbm(p*0.0039/uS + q*0.85 + vec2(-0.09, -0.16), uT*0.05);
   float A = smoothstep(0.0, 0.55, uVeil*1.5 - (1.0 - g)*0.9 + (uFloor - p.y)*0.0);
   col = mix(col, tint(clamp(0.8 + (g - g2)*2.2, 0.0, 1.0)), clamp(A, 0.0, 1.0));
@@ -145,8 +158,6 @@ if (uVeil > 0.0) {
 // the clouds part: the thinnest smoke goes first, so the shelf shows through gaps that widen
 float a = 1.0;
 if (uClear > 0.0) {
-  vec2 q = flow(p*0.0026/uS, uT*0.05);
-  float g = fbm(p*0.0039/uS + q*0.85, uT*0.05);
   a = 1.0 - smoothstep(0.0, 0.26, uClear*1.5 - g);
 }
 o = vec4(col*a, a);
@@ -182,7 +193,8 @@ o = vec4(col*a, a);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
   gl.uniform1i(U.uN, 0);
 
-  const chars = self.items.map((it, i) => ({ i, ready: false, unit: i + 1, nw: 1, nh: 1, tex: [] }));
+  const newChar = (it, i) => ({ i, ready: false, unit: i + 1, nw: 1, nh: 1, tex: [], asked: [] });
+  const chars = self.items.map(newChar);
   const upload = (c, n, source, nw, nh) => {
     gl.activeTexture(gl.TEXTURE0 + c.unit);
     const tex = gl.createTexture();
@@ -196,20 +208,31 @@ o = vec4(col*a, a);
     c.tex[n] = tex;
     c.nw = nw; c.nh = nh; c.ready = true;
   };
-  chars.forEach((c) => {
-    const urls = self.items[c.i].frames || [self.items[c.i].src];
-    const rest = urls.length - 1;
-    urls.forEach((url, n) => {
-      fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b, { premultiplyAlpha: 'premultiply' })).then((bmp) => {
-        upload(c, n, bmp, bmp.width, bmp.height);
-        if (still) paint(performance.now(), true);
-      }).catch((err) => {
-        console.error(err);
-        // a missing in-between frame only makes the flipbook coarser; the resting frame is the one that matters
-        if (n === rest) self.setState({ noGL: true });
-      });
+  const load = (c, n, coming) => {
+    if (c.asked[n]) return c.asked[n];
+    const urls = framesOf(self.items[c.i]);
+    c.asked[n] = (coming || picture(urls[n])).then((bmp) => {
+      upload(c, n, bmp, bmp.width, bmp.height);
+      bmp.close(); // the graphics chip has its own copy now
+      if (still) paint(performance.now(), true);
+    }).catch((err) => {
+      console.error(err);
+      // a missing in-between frame only makes the flipbook coarser; the resting frame is the one that matters
+      if (n === urls.length - 1) self.setState({ noGL: true });
     });
-  });
+    return c.asked[n];
+  };
+  const loadResting = (c) => load(c, framesOf(self.items[c.i]).length - 1);
+  // The picture on screen comes first, then the ones a swipe away, then everything else.
+  // A swipe that gets ahead of this asks for what it needs itself (setChar).
+  let queued = false;
+  load(chars[0], framesOf(self.items[0]).length - 1, firstPicture)
+    .then(() => Promise.all([chars[1], chars[chars.length - 1]].map(loadResting)))
+    .then(() => {
+      queued = true;
+      chars.forEach((c) => framesOf(self.items[c.i]).forEach((_, n) => load(c, n)));
+      self.loadRest();
+    });
   // Flipbook: the wheel's position picks the frame, so a swipe scrubs it and swiping away plays it backwards.
   const frameTex = (c) => {
     const last = c.tex.length - 1;
@@ -223,7 +246,8 @@ o = vec4(col*a, a);
   };
 
   const hex = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16) / 255);
-  const palettes = self.items.map((it) => (it.palette ? new Float32Array(it.palette.flatMap(hex)) : null));
+  const paletteOf = (it) => (it.palette ? new Float32Array(it.palette.flatMap(hex)) : null);
+  const palettes = self.items.map(paletteOf);
   let palMix = 0, palOn = -1;
 
   let g = self.geom(self.state.key);
@@ -243,6 +267,7 @@ o = vec4(col*a, a);
   };
   const setChar = (slot, c, key, R, side) => {
     const uT = slot === 'a' ? U.uTa : U.uTb, uR = slot === 'a' ? U.uRa : U.uRb, uC = slot === 'a' ? U.uCa : U.uCb;
+    if (c && !c.ready && R > 0) loadResting(c);
     if (!c || !c.ready || R <= 0) { gl.uniform3f(uC, 0, 1, 0); gl.uniform4f(uR, 0, 0, 1, 1); gl.uniform1i(uT, 1); return; }
     const r = rectOf(c, key);
     gl.activeTexture(gl.TEXTURE0 + c.unit);
@@ -259,12 +284,13 @@ o = vec4(col*a, a);
     if (Math.abs(pos - self.state.pos) > 0.0005 || ft !== self.state.ft || self.tr !== (self.state.tr || 0) || br !== (self.state.br || 0)) self.setState({ pos, ft, tr: self.tr, br });
   };
 
+  // the sheet or a page covers the whole picture, so don't spend the battery drawing it
+  const covered = () => !self.foldDir && ((self.trDone && self.tr >= 1 && self.trT === 1) || self.state.wide);
+
   const paint = (now, force) => {
     const dt = Math.min(0.05, (now - last) / 1000) || 0;
     last = now;
-    // the sheet covers the whole picture, so don't spend the battery drawing it
-    if (self.trDone && self.tr >= 1 && self.trT === 1 && !self.foldDir && !force) return;
-    if (self.state.wide && !self.foldDir && !force) return;
+    if (covered() && !force) return;
     if (!self.drag && !still) {
       const gap = self.target - self.pos;
       self.pos = Math.abs(gap) < 0.0015 ? self.target : self.pos + gap * (1 - Math.exp(-dt * 5));
@@ -366,14 +392,35 @@ o = vec4(col*a, a);
     sync(pos, ft);
   };
 
-  const loop = (t) => { raf = requestAnimationFrame(loop); paint(t); };
-  if (!still) raf = requestAnimationFrame(loop);
+  // Covered, the loop stops altogether; wake() starts it again. Home calls it whenever something may have changed.
+  let stopped = false, resting = false;
+  const loop = (t) => {
+    if (resting) { last = t; resting = false; } // the time asleep is not time to catch up on
+    if (covered()) { raf = 0; resting = true; return; }
+    raf = requestAnimationFrame(loop);
+    paint(t);
+  };
+  const wake = () => { if (!still && !stopped && !raf) raf = requestAnimationFrame(loop); };
+  if (!still) wake();
   else setTimeout(() => paint(performance.now()), 400);
 
   return {
     gl,
     paint: () => paint(performance.now(), true),
-    stop: () => { if (raf) cancelAnimationFrame(raf); raf = 0; },
+    wake,
+    // Home has put more words at the end of its list, or turned the wheel to match
+    add: () => {
+      self.items.slice(chars.length).forEach((it) => {
+        const c = newChar(it, chars.length);
+        chars.push(c);
+        palettes.push(paletteOf(it));
+        if (queued) loadResting(c);
+      });
+      g = self.geom(g.key);
+      prev = self.pos;
+      if (still) paint(performance.now(), true);
+    },
+    stop: () => { stopped = true; if (raf) cancelAnimationFrame(raf); raf = 0; },
     // the screen changed shape or size: redraw at the new layout
     resize: () => {
       setLayout(self.curKey);
